@@ -1,6 +1,6 @@
 {
   "url": "https://abdtimo.github.io/trimble-uda/uda-02a-number.html",
-  "title": "Find by 02. Number",
+  "title": "Find by 02a. Number",
   "description": "Type a number (UDA 02a. Number) and show only that element in the 3D viewer",
   "extensionType": ["3dviewer"]
 }
