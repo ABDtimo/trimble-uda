@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Find by 02a. Number</title>
+<script src="https://components.connect.trimble.com/trimble-connect-workspace-api/index.js"></script>
+<style>
+  :root { --bg:#fff; --fg:#1c2733; --muted:#667085; --line:#d0d5dd; --accent:#005f9e; --accent-fg:#fff; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#1b1f24; --fg:#e8ecf0; --muted:#9aa5b1; --line:#3a424b; --accent:#3b9ae1; --accent-fg:#0b1620; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:14px; background:var(--bg); color:var(--fg); font:14px/1.45 system-ui, sans-serif; }
+  h1 { font-size:15px; margin:0 0 10px; }
+  label { display:block; font-size:12px; color:var(--muted); margin:10px 0 4px; }
+  input { width:100%; padding:8px 10px; border:1px solid var(--line); border-radius:6px; background:transparent; color:var(--fg); font:inherit; }
+  .row { display:flex; gap:8px; margin-top:12px; }
+  button { flex:1; padding:8px 10px; border-radius:6px; border:1px solid var(--line); background:transparent; color:var(--fg); font:inherit; cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:var(--accent-fg); }
+  button:disabled { opacity:.5; cursor:default; }
+  #status { margin-top:12px; font-size:13px; min-height:20px; }
+  #status.err { color:#d92d20; }
+</style>
+</head>
+<body>
+<h1>Find element by “02a. Number”</h1>
+
+<label for="val">Number</label>
+<input id="val" autocomplete="off" placeholder="e.g. 1042" autofocus>
+
+<div class="row">
+  <button id="go" class="primary" disabled>Search &amp; isolate</button>
+  <button id="reset" disabled>Show all</button>
+</div>
+<div id="status">Connecting to Trimble Connect…</div>
+
+<script>
+(async function () {
+  const UDA_NAME = "02a. Number";
+  const $ = id => document.getElementById(id);
+  const statusEl = $("status");
+  const say = (t, err) => { statusEl.textContent = t; statusEl.className = err ? "err" : ""; };
+  const normVal = v => String(v == null ? "" : v).trim().toLowerCase();
+  const normName = v => String(v == null ? "" : v).toLowerCase().replace(/[^a-z0-9]/g, "");
+  const WANTED_NAME = normName(UDA_NAME);
+  const CHUNK = 250;
+
+  let API;
+  try {
+    API = await TrimbleConnectWorkspace.connect(window.parent, () => {}, 30000);
+  } catch (e) {
+    say("Could not connect. Open this from inside the Trimble Connect 3D viewer.", true);
+    return;
+  }
+  $("go").disabled = false;
+  $("reset").disabled = false;
+  say("Ready.");
+
+  async function search() {
+    const wanted = normVal($("val").value);
+    if (!wanted) { say("Type a number first.", true); return; }
+    $("go").disabled = true;
+    try {
+      say("Reading loaded models…");
+      const all = await API.viewer.getObjects();
+      const total = all.reduce((n, m) => n + (m.objects || []).length, 0);
+      if (!total) { say("No objects found. Load a model first.", true); return; }
+
+      const entities = [];
+      let done = 0, sawUda = false;
+      for (const m of all) {
+        const ids = (m.objects || []).map(o => o.id);
+        const hit = new Set();
+        for (let i = 0; i < ids.length; i += CHUNK) {
+          const slice = ids.slice(i, i + CHUNK);
+          const props = await API.viewer.getObjectProperties(m.modelId, slice);
+          for (const obj of props) {
+            for (const set of (obj.properties || [])) {
+              for (const p of (set.properties || [])) {
+                if (normName(p.name) !== WANTED_NAME) continue;
+                sawUda = true;
+                if (normVal(p.value) === wanted) hit.add(obj.id);
+              }
+            }
+          }
+          done += slice.length;
+          say("Searching… " + Math.round(done / total * 100) + "%");
+        }
+        if (hit.size) entities.push({ modelId: m.modelId, entityIds: [...hit] });
+      }
+
+      if (!entities.length) {
+        say(sawUda ? "No element with “" + UDA_NAME + "” = " + $("val").value + "." 
+                   : "The attribute “" + UDA_NAME + "” was not found in the loaded models.", true);
+        return;
+      }
+      await API.viewer.isolateEntities(entities);
+      const selector = { modelObjectIds: entities.map(e => ({ modelId: e.modelId, objectRuntimeIds: e.entityIds })) };
+      await API.viewer.setSelection(selector, "set");
+      await API.viewer.setCamera(selector, { animationTime: 500 });
+      const count = entities.reduce((n, e) => n + e.entityIds.length, 0);
+      say(count + " element" + (count > 1 ? "s" : "") + " isolated.");
+    } catch (e) {
+      console.error(e);
+      say("Error: " + (e && e.message ? e.message : e), true);
+    } finally {
+      $("go").disabled = false;
+    }
+  }
+
+  async function showAll() {
+    try {
+      await API.viewer.setObjectState(undefined, { visible: true });
+      await API.viewer.setSelection({ modelObjectIds: [] }, "set");
+      await API.viewer.setCamera("reset", { animationTime: 500 });
+      say("All objects visible again.");
+    } catch (e) { say("Error: " + (e && e.message ? e.message : e), true); }
+  }
+
+  $("go").addEventListener("click", search);
+  $("reset").addEventListener("click", showAll);
+  $("val").addEventListener("keydown", e => { if (e.key === "Enter") search(); });
+})();
+</script>
+</body>
+</html>
