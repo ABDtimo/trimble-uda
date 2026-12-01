@@ -52,9 +52,13 @@
 (async function () {
   // ---- Settings you can change ------------------------------------------
   const UDA_NAME = "02a. Number";                 // the UDA that is searched
-  const SHOW_UDAS = ["02a. Number"];              // UDAs shown in the info panel (add more names here)
+  const SHOW_UDAS = [                            // UDAs shown in the info panel, in this order
+    "01. Name", "02. Number", "03a. Material", "04a. Type", "04b. Information",
+    "05a. Profile", "05b. Length", "05c. Width", "05d. Height",
+    "06a. Area plan", "07. Volume", "08. Weight", "09. Bottom level", "10. Top level"
+  ];
   const BOX_UNIT_FACTOR = 1000;                  // bounding boxes assumed in metres -> section box in mm. Set to 1 if the clip box is 1000x too big/small
-  const CLIP_MARGIN_MM = 100;                    // extra space around the element
+  const CLIP_MARGIN_MM = 2000;                   // extra space around the element (mm)
   const MAX_INFO_ELEMENTS = 3;
   // -----------------------------------------------------------------------
 
@@ -179,6 +183,7 @@
               if (SHOW_NAMES.includes(normName(p.name))) found.push([p.name, p.value]);
             }
           }
+          found.sort((a, b) => SHOW_NAMES.indexOf(normName(a[0])) - SHOW_NAMES.indexOf(normName(b[0])));
           if (!found.length) {
             const n = document.createElement("span"); n.className = "none"; n.textContent = "None of the chosen UDAs found."; el.appendChild(n);
           }
