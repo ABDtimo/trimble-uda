@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Element zoek op nummer</title>
+<script src="https://components.connect.trimble.com/trimble-connect-workspace-api/index.js"></script>
+<style>
+  :root { --bg:#fff; --fg:#1c2733; --muted:#667085; --line:#d0d5dd; --accent:#005f9e; --accent-fg:#fff; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#1b1f24; --fg:#e8ecf0; --muted:#9aa5b1; --line:#3a424b; --accent:#3b9ae1; --accent-fg:#0b1620; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:14px; background:var(--bg); color:var(--fg); font:14px/1.45 system-ui, sans-serif; }
+  h1 { font-size:15px; margin:0 0 10px; }
+  h2 { font-size:12px; margin:16px 0 6px; color:var(--muted); font-weight:600; text-transform:uppercase; letter-spacing:.04em; }
+  label { display:block; font-size:12px; color:var(--muted); margin:10px 0 4px; }
+  input { width:100%; padding:8px 10px; border:1px solid var(--line); border-radius:6px; background:transparent; color:var(--fg); font:inherit; }
+  .row { display:flex; gap:8px; margin-top:10px; }
+  button { flex:1; padding:8px 10px; border-radius:6px; border:1px solid var(--line); background:transparent; color:var(--fg); font:inherit; cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:var(--accent-fg); }
+  button:disabled { opacity:.5; cursor:default; }
+  #status { margin-top:12px; font-size:13px; min-height:20px; }
+  #status.err { color:#d92d20; }
+  #info { font-size:13px; }
+  #info .el { margin-bottom:8px; }
+  #info .k { color:var(--muted); }
+  #info .none { color:var(--muted); }
+</style>
+</head>
+<body>
+<h1>Element zoeken op nummer</h1>
+
+<label for="val">Number</label>
+<input id="val" autocomplete="off" placeholder="e.g. 1042" autofocus>
+
+<div class="row">
+  <button id="sel" disabled>Select</button>
+  <button id="go" class="primary" disabled>Search &amp; isolate</button>
+  <button id="reset" disabled>Show all</button>
+</div>
+<div class="row">
+  <button id="clip" disabled>Clip box on selection</button>
+  <button id="unclip" disabled>Remove clip box</button>
+</div>
+<div id="status">Connecting to Trimble Connect…</div>
+
+<h2>Selected element <button id="refresh" disabled style="flex:none;padding:2px 8px;margin-left:6px">↻</button></h2>
+<div id="info"><span class="none">Nothing selected.</span></div>
+
+<script>
+(async function () {
+  // ---- Settings you can change ------------------------------------------
+  const UDA_NAME = "02a. Number";                 // the UDA that is searched
+  const SHOW_UDAS = ["02a. Number"];              // UDAs shown in the info panel (add more names here)
+  const BOX_UNIT_FACTOR = 1000;                  // bounding boxes assumed in metres -> section box in mm. Set to 1 if the clip box is 1000x too big/small
+  const CLIP_MARGIN_MM = 100;                    // extra space around the element
+  const MAX_INFO_ELEMENTS = 3;
+  // -----------------------------------------------------------------------
+
+  const $ = id => document.getElementById(id);
+  const statusEl = $("status");
+  const say = (t, err) => { statusEl.textContent = t; statusEl.className = err ? "err" : ""; };
+  const normVal = v => String(v == null ? "" : v).trim().toLowerCase();
+  const normName = v => String(v == null ? "" : v).toLowerCase().replace(/[^a-z0-9]/g, "");
+  const WANTED_NAME = normName(UDA_NAME);
+  const SHOW_NAMES = SHOW_UDAS.map(normName);
+  const CHUNK = 250;
+  const buttons = ["sel", "go", "reset", "clip", "unclip", "refresh"];
+  const setBusy = b => buttons.forEach(id => $(id).disabled = b);
+
+  let API;
+  try {
+    API = await TrimbleConnectWorkspace.connect(window.parent, (event) => {
+      if (event && /selectionchanged/i.test(String(event))) refreshInfo();
+    }, 30000);
+  } catch (e) {
+    say("Could not connect. Open this from inside the Trimble Connect 3D viewer.", true);
+    return;
+  }
+  setBusy(false);
+  say("Ready.");
+
+  // Search all loaded models for the UDA value
+  async function findEntities(wanted) {
+    const all = await API.viewer.getObjects();
+    const total = all.reduce((n, m) => n + (m.objects || []).length, 0);
+    if (!total) throw new Error("No objects found. Load a model first.");
+    const entities = [];
+    let done = 0, sawUda = false;
+    for (const m of all) {
+      const ids = (m.objects || []).map(o => o.id);
+      const hit = new Set();
+      for (let i = 0; i < ids.length; i += CHUNK) {
+        const slice = ids.slice(i, i + CHUNK);
+        const props = await API.viewer.getObjectProperties(m.modelId, slice);
+        for (const obj of props) {
+          for (const set of (obj.properties || [])) {
+            for (const p of (set.properties || [])) {
+              if (normName(p.name) !== WANTED_NAME) continue;
+              sawUda = true;
+              if (normVal(p.value) === wanted) hit.add(obj.id);
+            }
+          }
+        }
+        done += slice.length;
+        say("Searching… " + Math.round(done / total * 100) + "%");
+      }
+      if (hit.size) entities.push({ modelId: m.modelId, entityIds: [...hit] });
+    }
+    return { entities, sawUda };
+  }
+
+  async function search(mode) {      // mode: "select" | "isolate"
+    const raw = $("val").value;
+    const wanted = normVal(raw);
+    if (!wanted) { say("Type a number first.", true); return; }
+    setBusy(true);
+    try {
+      say("Reading loaded models…");
+      const { entities, sawUda } = await findEntities(wanted);
+      if (!entities.length) {
+        say(sawUda ? "No element with “" + UDA_NAME + "” = " + raw + "."
+                   : "The attribute “" + UDA_NAME + "” was not found in the loaded models.", true);
+        return;
+      }
+      if (mode === "isolate") await API.viewer.isolateEntities(entities);
+      const selector = { modelObjectIds: entities.map(e => ({ modelId: e.modelId, objectRuntimeIds: e.entityIds })) };
+      await API.viewer.setSelection(selector, "set");
+      await API.viewer.setCamera(selector, { animationTime: 500 });
+      const count = entities.reduce((n, e) => n + e.entityIds.length, 0);
+      say(count + " element" + (count > 1 ? "s" : "") + (mode === "isolate" ? " isolated." : " selected."));
+      await refreshInfo();
+    } catch (e) {
+      console.error(e);
+      say("Error: " + (e && e.message ? e.message : e), true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function showAll() {
+    try {
+      await API.viewer.setObjectState(undefined, { visible: true });
+      await API.viewer.setSelection({ modelObjectIds: [] }, "set");
+      await API.viewer.setCamera("reset", { animationTime: 500 });
+      say("All objects visible again.");
+      await refreshInfo();
+    } catch (e) { say("Error: " + (e && e.message ? e.message : e), true); }
+  }
+
+  // Current selection as [{modelId, ids}]
+  async function currentSelection() {
+    const s = await API.viewer.getSelection();
+    return (s || [])
+      .map(x => ({ modelId: x.modelId, ids: x.objectRuntimeIds || x.entityIds || [] }))
+      .filter(x => x.ids.length);
+  }
+
+  // Info panel: shows the UDAs from SHOW_UDAS for the selected element(s)
+  async function refreshInfo() {
+    const box = $("info");
+    try {
+      const sel = await currentSelection();
+      const total = sel.reduce((n, s) => n + s.ids.length, 0);
+      box.textContent = "";
+      if (!total) { box.innerHTML = '<span class="none">Nothing selected.</span>'; return; }
+      let shown = 0;
+      for (const s of sel) {
+        const take = s.ids.slice(0, MAX_INFO_ELEMENTS - shown);
+        if (!take.length) break;
+        const props = await API.viewer.getObjectProperties(s.modelId, take);
+        for (const obj of props) {
+          const el = document.createElement("div");
+          el.className = "el";
+          const found = [];
+          for (const set of (obj.properties || [])) {
+            for (const p of (set.properties || [])) {
+              if (SHOW_NAMES.includes(normName(p.name))) found.push([p.name, p.value]);
+            }
+          }
+          if (!found.length) {
+            const n = document.createElement("span"); n.className = "none"; n.textContent = "None of the chosen UDAs found."; el.appendChild(n);
+          }
+          found.forEach(([k, v]) => {
+            const line = document.createElement("div");
+            const ks = document.createElement("span"); ks.className = "k"; ks.textContent = k + ": ";
+            line.appendChild(ks); line.appendChild(document.createTextNode(String(v)));
+            el.appendChild(line);
+          });
+          box.appendChild(el);
+          shown++;
+        }
+      }
+      if (total > shown) {
+        const more = document.createElement("div"); more.className = "none";
+        more.textContent = "+ " + (total - shown) + " more selected element(s)";
+        box.appendChild(more);
+      }
+    } catch (e) { console.error(e); }
+  }
+
+  // Clip box around the current selection
+  async function clipBox() {
+    setBusy(true);
+    try {
+      const sel = await currentSelection();
+      if (!sel.length) { say("Select an element first (Select, or click it in the viewer).", true); return; }
+      let min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+      for (const s of sel) {
+        const bbs = await API.viewer.getObjectBoundingBoxes(s.modelId, s.ids);
+        for (const b of bbs) {
+          const lo = b.boundingBox.min, hi = b.boundingBox.max;
+          min = [Math.min(min[0], lo.x), Math.min(min[1], lo.y), Math.min(min[2], lo.z)];
+          max = [Math.max(max[0], hi.x), Math.max(max[1], hi.y), Math.max(max[2], hi.z)];
+        }
+      }
+      if (!isFinite(min[0])) { say("Could not read the size of the selected element.", true); return; }
+      const k = BOX_UNIT_FACTOR;
+      await API.viewer.removeSectionBox();
+      await API.viewer.addSectionBox({
+        positionX: (min[0] + max[0]) / 2 * k,
+        positionY: (min[1] + max[1]) / 2 * k,
+        positionZ: (min[2] + max[2]) / 2 * k,
+        sizeX: (max[0] - min[0]) * k + 2 * CLIP_MARGIN_MM,
+        sizeY: (max[1] - min[1]) * k + 2 * CLIP_MARGIN_MM,
+        sizeZ: (max[2] - min[2]) * k + 2 * CLIP_MARGIN_MM,
+        rotationX: 0, rotationY: 0, rotationZ: 0, rotationW: 1
+      });
+      say("Clip box placed around the selection.");
+    } catch (e) {
+      console.error(e);
+      say("Error: " + (e && e.message ? e.message : e), true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function unclip() {
+    try { await API.viewer.removeSectionBox(); say("Clip box removed."); }
+    catch (e) { say("Error: " + (e && e.message ? e.message : e), true); }
+  }
+
+  $("sel").addEventListener("click", () => search("select"));
+  $("go").addEventListener("click", () => search("isolate"));
+  $("reset").addEventListener("click", showAll);
+  $("clip").addEventListener("click", clipBox);
+  $("unclip").addEventListener("click", unclip);
+  $("refresh").addEventListener("click", refreshInfo);
+  $("val").addEventListener("keydown", e => { if (e.key === "Enter") search("isolate"); });
+})();
+</script>
+</body>
+</html>
