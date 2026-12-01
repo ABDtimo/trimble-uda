@@ -26,6 +26,9 @@
   #info .el { margin-bottom:8px; }
   #info .k { color:var(--muted); }
   #info .none { color:var(--muted); }
+  #info table { border-collapse:collapse; width:100%; margin-bottom:10px; font-size:12px; }
+  #info td { border:1px solid var(--line); padding:3px 6px; vertical-align:top; }
+  #info td:nth-child(2) { min-width:70px; word-break:break-word; }
 </style>
 </head>
 <body>
@@ -52,10 +55,21 @@
 (async function () {
   // ---- Settings you can change ------------------------------------------
   const UDA_NAME = "02a. Number";                 // the UDA that is searched
-  const SHOW_UDAS = [                            // UDAs shown in the info panel, in this order
-    "01. Name", "02. Number", "03a. Material", "04a. Type", "04b. Information",
-    "05a. Profile", "05b. Length", "05c. Width", "05d. Height",
-    "06a. Area plan", "07. Volume", "08. Weight", "09. Bottom level", "10. Top level"
+  const INFO_ROWS = [                            // info panel: UDA name | label shown | num = round to 2 decimals
+    { uda: "01. Name",          label: "Name" },
+    { uda: "02a. Number",       label: "Number" },
+    { uda: "03a. Material",     label: "Material" },
+    { uda: "04a. Type",         label: "Type" },
+    { uda: "04b. Information",  label: "Information" },
+    { uda: "05a. Profile",      label: "Profile (mm)",  num: true },
+    { uda: "05b. Length",       label: "Length (mm)",   num: true },
+    { uda: "05c. Width",        label: "Width (mm)",    num: true },
+    { uda: "05d. Height",       label: "Height (mm)",   num: true },
+    { uda: "06a. Area plan",    label: "Area (m2)",     num: true },
+    { uda: "07. Volume",        label: "Volume (m3)",   num: true },
+    { uda: "08. Weight",        label: "Weight (kg)",   num: true },
+    { uda: "09. Bottom level",  label: "Bottom level",  num: true },
+    { uda: "10. Top level",     label: "Top Level",     num: true }
   ];
   const BOX_UNIT_FACTOR = 1000;                  // bounding boxes assumed in metres -> section box in mm. Set to 1 if the clip box is 1000x too big/small
   const CLIP_MARGIN_MM = 2000;                   // extra space around the element (mm)
@@ -68,7 +82,7 @@
   const normVal = v => String(v == null ? "" : v).trim().toLowerCase();
   const normName = v => String(v == null ? "" : v).toLowerCase().replace(/[^a-z0-9]/g, "");
   const WANTED_NAME = normName(UDA_NAME);
-  const SHOW_NAMES = SHOW_UDAS.map(normName);
+  const INFO_KEYS = INFO_ROWS.map(r => normName(r.uda));
   const CHUNK = 250;
   const buttons = ["sel", "go", "reset", "clip", "unclip", "refresh"];
   const setBusy = b => buttons.forEach(id => $(id).disabled = b);
@@ -161,7 +175,16 @@
       .filter(x => x.ids.length);
   }
 
-  // Info panel: shows the UDAs from SHOW_UDAS for the selected element(s)
+  // Info panel: table with Name | Value for the selected element(s)
+  function fmt(row, v) {
+    if (v == null || String(v).trim() === "") return "";
+    if (row.num) {
+      const n = typeof v === "number" ? v : Number(String(v).trim().replace(",", "."));
+      if (isFinite(n)) return n.toFixed(2);
+    }
+    return String(v);
+  }
+
   async function refreshInfo() {
     const box = $("info");
     try {
@@ -175,25 +198,30 @@
         if (!take.length) break;
         const props = await API.viewer.getObjectProperties(s.modelId, take);
         for (const obj of props) {
-          const el = document.createElement("div");
-          el.className = "el";
-          const found = [];
+          const values = {};
           for (const set of (obj.properties || [])) {
             for (const p of (set.properties || [])) {
-              if (SHOW_NAMES.includes(normName(p.name))) found.push([p.name, p.value]);
+              const key = normName(p.name);
+              if (INFO_KEYS.includes(key) && !(key in values)) values[key] = p.value;
             }
           }
-          found.sort((a, b) => SHOW_NAMES.indexOf(normName(a[0])) - SHOW_NAMES.indexOf(normName(b[0])));
-          if (!found.length) {
-            const n = document.createElement("span"); n.className = "none"; n.textContent = "None of the chosen UDAs found."; el.appendChild(n);
+          if (total > 1) {
+            const h = document.createElement("div");
+            h.className = "none"; h.textContent = "Element " + (shown + 1) + " of " + total;
+            box.appendChild(h);
           }
-          found.forEach(([k, v]) => {
-            const line = document.createElement("div");
-            const ks = document.createElement("span"); ks.className = "k"; ks.textContent = k + ": ";
-            line.appendChild(ks); line.appendChild(document.createTextNode(String(v)));
-            el.appendChild(line);
+          const table = document.createElement("table");
+          INFO_ROWS.forEach(row => {
+            const tr = document.createElement("tr");
+            [row.label, fmt(row, values[normName(row.uda)])].forEach((txt, i) => {
+              const td = document.createElement("td");
+              if (i === 0) td.className = "k";
+              td.textContent = txt;
+              tr.appendChild(td);
+            });
+            table.appendChild(tr);
           });
-          box.appendChild(el);
+          box.appendChild(table);
           shown++;
         }
       }
