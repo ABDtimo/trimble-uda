@@ -83,7 +83,7 @@
   const BOX_UNIT_FACTOR = 1000;                  // bounding boxes assumed in metres -> section box in mm. Set to 1 if the clip box is 1000x too big/small
   const CLIP_MARGIN_MM = 2000;                   // extra space around the element (mm)
   const MAX_INFO_ELEMENTS = 3;
-  const OPACITY_MAX = 1;                         // opacity scale of the viewer: 1 = range 0-1. Set to 100 if the viewer expects 0-100 (or 255 for 0-255)
+  const FALLBACK_COLOR = [190, 195, 200];        // used for objects whose original colour cannot be read
   // -----------------------------------------------------------------------
 
   const $ = id => document.getElementById(id);
@@ -94,7 +94,7 @@
   const WANTED_NAME = normName(UDA_NAME);
   const INFO_KEYS = INFO_ROWS.map(r => normName(r.uda));
   const CHUNK = 250;
-  const buttons = ["sel", "go", "reset", "clip", "refresh", "alpha"];
+  const buttons = ["sel", "go", "reset", "clip", "refresh"];
   const setBusy = b => buttons.forEach(id => $(id).disabled = b);
 
   let clipActive = false;
@@ -118,6 +118,7 @@
     return;
   }
   setBusy(false);
+  $("alpha").disabled = false;
   say("Ready.");
 
   // Search all loaded models for the UDA value
@@ -303,16 +304,69 @@
     }
   }
 
-  // Transparency slider: 100% = opaque, 0% = fully transparent. Only opacity is changed, so the original colours are kept.
-  let alphaTimer = null;
+  // ---- Transparency slider (keeps the original colours) -------------------
+  // Original colour of every object is read once and cached, grouped per model + colour.
+  // The slider then re-applies each colour with an alpha value (0-255).
+  let colorGroups = null;
+
+  function parseHex(h) {
+    const m = /^#?([0-9a-f]{6})/i.exec(String(h || "").trim());
+    if (!m) return null;
+    const n = parseInt(m[1], 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+
+  async function loadColorGroups() {
+    const all = await API.viewer.getObjects();
+    const total = all.reduce((n, m) => n + (m.objects || []).length, 0);
+    const groups = new Map();
+    let done = 0;
+    for (const m of all) {
+      const ids = (m.objects || []).map(o => o.id);
+      for (let i = 0; i < ids.length; i += CHUNK) {
+        const slice = ids.slice(i, i + CHUNK);
+        const props = await API.viewer.getObjectProperties(m.modelId, slice);
+        for (const obj of props) {
+          const rgb = parseHex(obj.color) || FALLBACK_COLOR;
+          const key = m.modelId + "|" + rgb.join(",");
+          if (!groups.has(key)) groups.set(key, { modelId: m.modelId, rgb, ids: [] });
+          groups.get(key).ids.push(obj.id);
+        }
+        done += slice.length;
+        say("Reading model colours… " + Math.round(done / Math.max(total, 1) * 100) + "%");
+      }
+    }
+    colorGroups = [...groups.values()];
+  }
+
+  let alphaTimer = null, alphaBusy = false, alphaPending = false;
   async function applyAlpha() {
-    const pct = Number($("alpha").value);
+    if (alphaBusy) { alphaPending = true; return; }
+    alphaBusy = true;
     try {
-      await API.viewer.setObjectState(undefined, { opacity: pct / 100 * OPACITY_MAX });
-      say("Model opacity set to " + pct + "%.");
+      do {
+        alphaPending = false;
+        const pct = Number($("alpha").value);
+        if (pct >= 100) {
+          await API.viewer.setObjectState(undefined, { color: "reset" });
+          say("Model opaque again (original colours).");
+          continue;
+        }
+        if (!colorGroups) await loadColorGroups();
+        const a = Math.round(pct / 100 * 255);
+        for (const g of colorGroups) {
+          await API.viewer.setObjectState(
+            { modelObjectIds: [{ modelId: g.modelId, objectRuntimeIds: g.ids }] },
+            { color: { r: g.rgb[0], g: g.rgb[1], b: g.rgb[2], a } }
+          );
+        }
+        say("Model opacity set to " + pct + "%.");
+      } while (alphaPending);
     } catch (e) {
       console.error(e);
       say("Error: " + (e && e.message ? e.message : e), true);
+    } finally {
+      alphaBusy = false;
     }
   }
 
