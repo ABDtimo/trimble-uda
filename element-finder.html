@@ -84,6 +84,14 @@
   const BOX_UNIT_FACTOR = 1000;                  // bounding boxes assumed in metres -> section box in mm. Set to 1 if the clip box is 1000x too big/small
   const CLIP_MARGIN_MM = 2000;                   // extra space around the element (mm)
   const MAX_INFO_ELEMENTS = 3;
+
+  // Info panel: elements whose name (EXCLUDE_UDA) CONTAINS one of these words are not shown and not counted
+  const EXCLUDE_UDA = "01. Name";
+  const EXCLUDE_NAMES = [
+    "PREDAL", "RANDPLAAT", "OPGIETBUIS", "STBX", "STABOX", "STREKMETAAL", "PVC-BUISJE", "VEMO",
+    "BUISDOORVOER", "ISOLATIE", "ANKERHULS", "FIXATIEHULS", "LOOPBOX", "LOOP", "HIJS", "ZWIJNESTAART",
+    "GOLFANKER", "SCHOCK", "PLAT", "KOGELKOP", "GEVELPLAATANKER", "DRUKBOUT", "COUPLER", "ANKER", "HALFEN-HTA"
+  ];
   // -----------------------------------------------------------------------
 
   const $ = id => document.getElementById(id);
@@ -93,6 +101,13 @@
   const normName = v => String(v == null ? "" : v).toLowerCase().replace(/[^a-z0-9]/g, "");
   const WANTED_NAME = normName(UDA_NAME);
   const INFO_KEYS = INFO_ROWS.map(r => normName(r.uda));
+  const EXCLUDE_KEY = normName(EXCLUDE_UDA);
+  const READ_KEYS = new Set([...INFO_KEYS, EXCLUDE_KEY]);
+  const EXCLUDE_LOWER = EXCLUDE_NAMES.map(s => s.toLowerCase());
+  const isExcluded = name => {
+    const n = String(name == null ? "" : name).toLowerCase();
+    return n !== "" && EXCLUDE_LOWER.some(w => n.includes(w));
+  };
   const CHUNK = 250;
   const buttons = ["sel", "go", "reset", "clip", "refresh", "match"];
   const setBusy = b => buttons.forEach(id => $(id).disabled = b);
@@ -217,51 +232,69 @@
     return String(v);
   }
 
+  let infoSeq = 0;
   async function refreshInfo() {
     const box = $("info");
+    const seq = ++infoSeq;
     try {
       const sel = await currentSelection();
       const total = sel.reduce((n, s) => n + s.ids.length, 0);
-      box.textContent = "";
+      if (seq !== infoSeq) return;
       if (!total) { box.innerHTML = '<span class="none">Nothing selected.</span>'; return; }
-      let shown = 0;
+
+      // Read the properties of all selected elements, drop the excluded names
+      const items = [];
+      let excluded = 0;
       for (const s of sel) {
-        const take = s.ids.slice(0, MAX_INFO_ELEMENTS - shown);
-        if (!take.length) break;
-        const props = await API.viewer.getObjectProperties(s.modelId, take);
-        for (const obj of props) {
-          const values = {};
-          for (const set of (obj.properties || [])) {
-            for (const p of (set.properties || [])) {
-              const key = normName(p.name);
-              if (INFO_KEYS.includes(key) && !(key in values)) values[key] = p.value;
+        for (let i = 0; i < s.ids.length; i += CHUNK) {
+          const props = await API.viewer.getObjectProperties(s.modelId, s.ids.slice(i, i + CHUNK));
+          for (const obj of props) {
+            const values = {};
+            for (const set of (obj.properties || [])) {
+              for (const p of (set.properties || [])) {
+                const key = normName(p.name);
+                if (READ_KEYS.has(key) && !(key in values)) values[key] = p.value;
+              }
             }
+            if (isExcluded(values[EXCLUDE_KEY])) { excluded++; continue; }
+            items.push(values);
           }
-          if (total > 1) {
-            const h = document.createElement("div");
-            h.className = "none"; h.textContent = "Element " + (shown + 1) + " of " + total;
-            box.appendChild(h);
-          }
-          const table = document.createElement("table");
-          INFO_ROWS.forEach(row => {
-            const tr = document.createElement("tr");
-            [row.label, fmt(row, values[normName(row.uda)])].forEach((txt, i) => {
-              const td = document.createElement("td");
-              if (i === 0) td.className = "k";
-              td.textContent = txt;
-              tr.appendChild(td);
-            });
-            table.appendChild(tr);
-          });
-          box.appendChild(table);
-          shown++;
         }
       }
-      if (total > shown) {
-        const more = document.createElement("div"); more.className = "none";
-        more.textContent = "+ " + (total - shown) + " more selected element(s)";
-        box.appendChild(more);
+      if (seq !== infoSeq) return;     // a newer refresh has started; drop this result
+
+      const frag = document.createDocumentFragment();
+      if (!items.length) {
+        const none = document.createElement("span");
+        none.className = "none";
+        none.textContent = excluded ? "Selected element(s) are excluded from this panel." : "Nothing selected.";
+        frag.appendChild(none);
       }
+      items.slice(0, MAX_INFO_ELEMENTS).forEach((values, idx) => {
+        if (items.length > 1) {
+          const h = document.createElement("div");
+          h.className = "none"; h.textContent = "Element " + (idx + 1) + " of " + items.length;
+          frag.appendChild(h);
+        }
+        const table = document.createElement("table");
+        INFO_ROWS.forEach(row => {
+          const tr = document.createElement("tr");
+          [row.label, fmt(row, values[normName(row.uda)])].forEach((txt, i) => {
+            const td = document.createElement("td");
+            if (i === 0) td.className = "k";
+            td.textContent = txt;
+            tr.appendChild(td);
+          });
+          table.appendChild(tr);
+        });
+        frag.appendChild(table);
+      });
+      if (items.length > MAX_INFO_ELEMENTS) {
+        const more = document.createElement("div"); more.className = "none";
+        more.textContent = "+ " + (items.length - MAX_INFO_ELEMENTS) + " more selected element(s)";
+        frag.appendChild(more);
+      }
+      box.replaceChildren(frag);
     } catch (e) { console.error(e); }
   }
 
