@@ -33,6 +33,8 @@
   #info table { border-collapse:collapse; width:100%; margin-bottom:10px; font-size:12px; }
   #info td { border:1px solid var(--line); padding:3px 6px; vertical-align:top; }
   #info td:nth-child(2) { min-width:70px; word-break:break-word; }
+  #info pre { margin:0 0 10px; padding:6px 8px; border:1px dashed var(--line); border-radius:6px; font-size:11px; white-space:pre-wrap; word-break:break-word; color:var(--muted); }
+  #build { margin-top:18px; font-size:11px; color:var(--muted); }
 </style>
 </head>
 <body>
@@ -60,10 +62,13 @@
 
 <h2>Selected element <button id="refresh" disabled style="flex:none;padding:2px 8px;margin-left:6px">↻</button></h2>
 <div id="info"><span class="none">Nothing selected.</span></div>
+<div id="build"></div>
 
 <script>
 (async function () {
   // ---- Settings you can change ------------------------------------------
+  const BUILD = "2026-12-03 b";                   // shown at the bottom, to check which version is loaded
+  const DEBUG = false;                            // true = info panel also lists the name that was read per element and whether it was hidden
   const UDA_NAME = "02a. Number";                 // the UDA that is searched
   const INFO_ROWS = [                            // info panel: UDA name | label shown | num = round to 2 decimals
     { uda: "01. Name",             label: "Name" },
@@ -95,18 +100,20 @@
   // -----------------------------------------------------------------------
 
   const $ = id => document.getElementById(id);
+  $("build").textContent = "build " + BUILD;
   const statusEl = $("status");
   const say = (t, err) => { statusEl.textContent = t; statusEl.className = err ? "err" : ""; };
   const normVal = v => String(v == null ? "" : v).trim().toLowerCase();
   const normName = v => String(v == null ? "" : v).toLowerCase().replace(/[^a-z0-9]/g, "");
+  const squash = v => String(v == null ? "" : v).toLowerCase().replace(/[\s\-_]+/g, "");   // ignores spaces, hyphens, underscores
   const WANTED_NAME = normName(UDA_NAME);
   const INFO_KEYS = INFO_ROWS.map(r => normName(r.uda));
   const EXCLUDE_KEY = normName(EXCLUDE_UDA);
   const READ_KEYS = new Set([...INFO_KEYS, EXCLUDE_KEY]);
-  const EXCLUDE_LOWER = EXCLUDE_NAMES.map(s => s.toLowerCase());
+  const EXCLUDE_SQUASHED = EXCLUDE_NAMES.map(squash).filter(Boolean);
   const isExcluded = name => {
-    const n = String(name == null ? "" : name).toLowerCase();
-    return n !== "" && EXCLUDE_LOWER.some(w => n.includes(w));
+    const n = squash(name);
+    return n !== "" && EXCLUDE_SQUASHED.some(w => n.includes(w));
   };
   const CHUNK = 250;
   const buttons = ["sel", "go", "reset", "clip", "refresh", "match"];
@@ -244,6 +251,7 @@
 
       // Read the properties of all selected elements, drop the excluded names
       const items = [];
+      const dbg = [];
       let excluded = 0;
       for (const s of sel) {
         for (let i = 0; i < s.ids.length; i += CHUNK) {
@@ -256,7 +264,12 @@
                 if (READ_KEYS.has(key) && !(key in values)) values[key] = p.value;
               }
             }
-            if (isExcluded(values[EXCLUDE_KEY])) { excluded++; continue; }
+            const hide = isExcluded(values[EXCLUDE_KEY]);
+            if (DEBUG && dbg.length < 15) {
+              const raw = values[EXCLUDE_KEY];
+              dbg.push((hide ? "[hidden] " : "[shown]  ") + (raw === undefined ? "(no “" + EXCLUDE_UDA + "” property found)" : JSON.stringify(raw)));
+            }
+            if (hide) { excluded++; continue; }
             items.push(values);
           }
         }
@@ -264,6 +277,11 @@
       if (seq !== infoSeq) return;     // a newer refresh has started; drop this result
 
       const frag = document.createDocumentFragment();
+      if (DEBUG) {
+        const pre = document.createElement("pre");
+        pre.textContent = "DEBUG – " + total + " selected, " + excluded + " hidden by name filter\n" + dbg.join("\n");
+        frag.appendChild(pre);
+      }
       if (!items.length) {
         const none = document.createElement("span");
         none.className = "none";
