@@ -15,14 +15,15 @@
   h1 { font-size:15px; margin:0 0 10px; }
   h2 { font-size:12px; margin:16px 0 6px; color:var(--muted); font-weight:600; text-transform:uppercase; letter-spacing:.04em; }
   label { display:block; font-size:12px; color:var(--muted); margin:10px 0 4px; }
-  input#val { width:100%; padding:8px 10px; border:1px solid var(--line); border-radius:6px; background:transparent; color:var(--fg); font:inherit; }
+  input#val, select#match { padding:8px 10px; border:1px solid var(--line); border-radius:6px; background:transparent; color:var(--fg); font:inherit; }
+  input#val { flex:1; min-width:0; }
+  select#match { flex:none; }
+  select#match option { background:var(--bg); color:var(--fg); }
   .row { display:flex; gap:8px; margin-top:10px; }
+  .row.first { margin-top:0; }
   button { flex:1; padding:8px 10px; border-radius:6px; border:1px solid var(--line); background:transparent; color:var(--fg); font:inherit; cursor:pointer; }
   button.active { background:var(--accent); border-color:var(--accent); color:var(--accent-fg); }
-  button:disabled { opacity:.5; cursor:default; }
-  .slider-row { display:flex; align-items:center; gap:10px; margin-top:4px; }
-  .slider-row input[type="range"] { flex:1; accent-color:var(--accent); }
-  #alphaVal { min-width:42px; text-align:right; font-size:13px; }
+  button:disabled, select:disabled { opacity:.5; cursor:default; }
   #status { margin-top:12px; font-size:13px; min-height:20px; }
   #status.err { color:#d92d20; }
   #info { font-size:13px; }
@@ -38,7 +39,13 @@
 <h1>Element zoeken op nummer</h1>
 
 <label for="val">Number</label>
-<input id="val" autocomplete="off" placeholder="e.g. 1042" autofocus>
+<div class="row first">
+  <input id="val" autocomplete="off" placeholder="e.g. 1042" autofocus>
+  <select id="match" disabled title="Match type">
+    <option value="full" selected>Full</option>
+    <option value="contains">Contains</option>
+  </select>
+</div>
 
 <div class="row">
   <button id="sel" disabled>Select</button>
@@ -47,12 +54,6 @@
 </div>
 <div class="row">
   <button id="clip" disabled>Clip box</button>
-</div>
-
-<label for="alpha">Transparency of model (100% = opaque, 0% = fully transparent)</label>
-<div class="slider-row">
-  <input id="alpha" type="range" min="0" max="100" step="5" value="100" disabled>
-  <span id="alphaVal">100%</span>
 </div>
 
 <div id="status">Connecting to Trimble Connect…</div>
@@ -83,7 +84,6 @@
   const BOX_UNIT_FACTOR = 1000;                  // bounding boxes assumed in metres -> section box in mm. Set to 1 if the clip box is 1000x too big/small
   const CLIP_MARGIN_MM = 2000;                   // extra space around the element (mm)
   const MAX_INFO_ELEMENTS = 3;
-  const FALLBACK_COLOR = [190, 195, 200];        // used for objects whose original colour cannot be read
   // -----------------------------------------------------------------------
 
   const $ = id => document.getElementById(id);
@@ -94,7 +94,7 @@
   const WANTED_NAME = normName(UDA_NAME);
   const INFO_KEYS = INFO_ROWS.map(r => normName(r.uda));
   const CHUNK = 250;
-  const buttons = ["sel", "go", "reset", "clip", "refresh"];
+  const buttons = ["sel", "go", "reset", "clip", "refresh", "match"];
   const setBusy = b => buttons.forEach(id => $(id).disabled = b);
 
   let clipActive = false;
@@ -118,14 +118,16 @@
     return;
   }
   setBusy(false);
-  $("alpha").disabled = false;
   say("Ready.");
 
-  // Search all loaded models for the UDA value
-  async function findEntities(wanted) {
+  // Search all loaded models for the UDA value. matchType: "full" (exact) or "contains" (partial)
+  async function findEntities(wanted, matchType) {
     const all = await API.viewer.getObjects();
     const total = all.reduce((n, m) => n + (m.objects || []).length, 0);
     if (!total) throw new Error("No objects found. Load a model first.");
+    const isMatch = matchType === "contains"
+      ? (val) => normVal(val).includes(wanted)
+      : (val) => normVal(val) === wanted;
     const entities = [];
     let done = 0, sawUda = false;
     for (const m of all) {
@@ -139,7 +141,7 @@
             for (const p of (set.properties || [])) {
               if (normName(p.name) !== WANTED_NAME) continue;
               sawUda = true;
-              if (normVal(p.value) === wanted) hit.add(obj.id);
+              if (isMatch(p.value)) hit.add(obj.id);
             }
           }
         }
@@ -154,13 +156,15 @@
   async function search(mode) {      // mode: "select" | "isolate"
     const raw = $("val").value;
     const wanted = normVal(raw);
+    const matchType = $("match").value;
     if (!wanted) { say("Type a number first.", true); return; }
     setBusy(true);
     try {
       say("Reading loaded models…");
-      const { entities, sawUda } = await findEntities(wanted);
+      const { entities, sawUda } = await findEntities(wanted, matchType);
       if (!entities.length) {
-        say(sawUda ? "No element with “" + UDA_NAME + "” = " + raw + "."
+        const how = matchType === "contains" ? " contains " : " = ";
+        say(sawUda ? "No element with “" + UDA_NAME + "”" + how + raw + "."
                    : "The attribute “" + UDA_NAME + "” was not found in the loaded models.", true);
         return;
       }
@@ -182,6 +186,10 @@
 
   async function showAll() {
     try {
+      if (clipActive) {
+        await API.viewer.removeSectionBox();
+        setClipUi(false);
+      }
       await API.viewer.setObjectState(undefined, { visible: true });
       await API.viewer.setSelection({ modelObjectIds: [] }, "set");
       await API.viewer.setCamera("reset", { animationTime: 500 });
@@ -303,78 +311,6 @@
       setBusy(false);
     }
   }
-
-  // ---- Transparency slider (keeps the original colours) -------------------
-  // Original colour of every object is read once and cached, grouped per model + colour.
-  // The slider then re-applies each colour with an alpha value (0-255).
-  let colorGroups = null;
-
-  function parseHex(h) {
-    const m = /^#?([0-9a-f]{6})/i.exec(String(h || "").trim());
-    if (!m) return null;
-    const n = parseInt(m[1], 16);
-    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-  }
-
-  async function loadColorGroups() {
-    const all = await API.viewer.getObjects();
-    const total = all.reduce((n, m) => n + (m.objects || []).length, 0);
-    const groups = new Map();
-    let done = 0;
-    for (const m of all) {
-      const ids = (m.objects || []).map(o => o.id);
-      for (let i = 0; i < ids.length; i += CHUNK) {
-        const slice = ids.slice(i, i + CHUNK);
-        const props = await API.viewer.getObjectProperties(m.modelId, slice);
-        for (const obj of props) {
-          const rgb = parseHex(obj.color) || FALLBACK_COLOR;
-          const key = m.modelId + "|" + rgb.join(",");
-          if (!groups.has(key)) groups.set(key, { modelId: m.modelId, rgb, ids: [] });
-          groups.get(key).ids.push(obj.id);
-        }
-        done += slice.length;
-        say("Reading model colours… " + Math.round(done / Math.max(total, 1) * 100) + "%");
-      }
-    }
-    colorGroups = [...groups.values()];
-  }
-
-  let alphaTimer = null, alphaBusy = false, alphaPending = false;
-  async function applyAlpha() {
-    if (alphaBusy) { alphaPending = true; return; }
-    alphaBusy = true;
-    try {
-      do {
-        alphaPending = false;
-        const pct = Number($("alpha").value);
-        if (pct >= 100) {
-          await API.viewer.setObjectState(undefined, { color: "reset" });
-          say("Model opaque again (original colours).");
-          continue;
-        }
-        if (!colorGroups) await loadColorGroups();
-        const a = Math.round(pct / 100 * 255);
-        for (const g of colorGroups) {
-          await API.viewer.setObjectState(
-            { modelObjectIds: [{ modelId: g.modelId, objectRuntimeIds: g.ids }] },
-            { color: { r: g.rgb[0], g: g.rgb[1], b: g.rgb[2], a } }
-          );
-        }
-        say("Model opacity set to " + pct + "%.");
-      } while (alphaPending);
-    } catch (e) {
-      console.error(e);
-      say("Error: " + (e && e.message ? e.message : e), true);
-    } finally {
-      alphaBusy = false;
-    }
-  }
-
-  $("alpha").addEventListener("input", () => {
-    $("alphaVal").textContent = $("alpha").value + "%";
-    clearTimeout(alphaTimer);
-    alphaTimer = setTimeout(applyAlpha, 150);
-  });
 
   $("sel").addEventListener("click", () => search("select"));
   $("go").addEventListener("click", () => search("isolate"));
