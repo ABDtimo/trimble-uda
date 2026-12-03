@@ -15,11 +15,14 @@
   h1 { font-size:15px; margin:0 0 10px; }
   h2 { font-size:12px; margin:16px 0 6px; color:var(--muted); font-weight:600; text-transform:uppercase; letter-spacing:.04em; }
   label { display:block; font-size:12px; color:var(--muted); margin:10px 0 4px; }
-  input { width:100%; padding:8px 10px; border:1px solid var(--line); border-radius:6px; background:transparent; color:var(--fg); font:inherit; }
+  input[type="text"], input#val { width:100%; padding:8px 10px; border:1px solid var(--line); border-radius:6px; background:transparent; color:var(--fg); font:inherit; }
   .row { display:flex; gap:8px; margin-top:10px; }
   button { flex:1; padding:8px 10px; border-radius:6px; border:1px solid var(--line); background:transparent; color:var(--fg); font:inherit; cursor:pointer; }
-  button.primary { background:var(--accent); border-color:var(--accent); color:var(--accent-fg); }
+  button.active { background:var(--accent); border-color:var(--accent); color:var(--accent-fg); }
   button:disabled { opacity:.5; cursor:default; }
+  .slider-row { display:flex; align-items:center; gap:10px; margin-top:4px; }
+  .slider-row input[type="range"] { flex:1; accent-color:var(--accent); }
+  #alphaVal { min-width:42px; text-align:right; font-size:13px; }
   #status { margin-top:12px; font-size:13px; min-height:20px; }
   #status.err { color:#d92d20; }
   #info { font-size:13px; }
@@ -39,13 +42,19 @@
 
 <div class="row">
   <button id="sel" disabled>Select</button>
-  <button id="go" class="primary" disabled>Search &amp; isolate</button>
+  <button id="go" disabled>Isolate</button>
   <button id="reset" disabled>Show all</button>
 </div>
 <div class="row">
-  <button id="clip" disabled>Clip box on selection</button>
-  <button id="unclip" disabled>Remove clip box</button>
+  <button id="clip" disabled>Clip box</button>
 </div>
+
+<label for="alpha">Transparency of model (100% = opaque, 0% = fully transparent)</label>
+<div class="slider-row">
+  <input id="alpha" type="range" min="0" max="100" step="5" value="100" disabled>
+  <span id="alphaVal">100%</span>
+</div>
+
 <div id="status">Connecting to Trimble Connect…</div>
 
 <h2>Selected element <button id="refresh" disabled style="flex:none;padding:2px 8px;margin-left:6px">↻</button></h2>
@@ -56,24 +65,25 @@
   // ---- Settings you can change ------------------------------------------
   const UDA_NAME = "02a. Number";                 // the UDA that is searched
   const INFO_ROWS = [                            // info panel: UDA name | label shown | num = round to 2 decimals
-    { uda: "01. Name",          label: "Name" },
-    { uda: "02a. Number",       label: "Number" },
-    { uda: "03a. Material",     label: "Material" },
-    { uda: "04a. Type",         label: "Type" },
-    { uda: "04b. Information",  label: "Information" },
-    { uda: "05a. Profile",      label: "Profile (mm)",  num: true },
-    { uda: "05b. Length",       label: "Length (mm)",   num: true },
-    { uda: "05c. Width",        label: "Width (mm)",    num: true },
-    { uda: "05d. Height",       label: "Height (mm)",   num: true },
-    { uda: "06a. Area plan",    label: "Area (m2)",     num: true },
-    { uda: "07. Volume",        label: "Volume (m3)",   num: true },
-    { uda: "08. Weight",        label: "Weight (kg)",   num: true },
-    { uda: "09. Bottom level",  label: "Bottom level",  num: true },
-    { uda: "10. Top level",     label: "Top Level",     num: true }
+    { uda: "01. Name",             label: "Name" },
+    { uda: "02a. Number",          label: "Number" },
+    { uda: "03a. Material",        label: "Material" },
+    { uda: "04a. Type",            label: "Type" },
+    { uda: "04b. Information",     label: "Information" },
+    { uda: "05a. Profile",         label: "Profile (mm)",  num: true },
+    { uda: "05b. Length",          label: "Length (mm)",   num: true },
+    { uda: "05c. Width",           label: "Width (mm)",    num: true },
+    { uda: "05d. Height",          label: "Height (mm)",   num: true },
+    { uda: "06a. Area plan",       label: "Area (m2)",     num: true },
+    { uda: "07. Volume",           label: "Volume (m3)",   num: true },
+    { uda: "08b. Weight assembly", label: "Weight (kg)",   num: true },
+    { uda: "09. Bottom level",     label: "Bottom level",  num: true },
+    { uda: "10. Top level",        label: "Top Level",     num: true }
   ];
   const BOX_UNIT_FACTOR = 1000;                  // bounding boxes assumed in metres -> section box in mm. Set to 1 if the clip box is 1000x too big/small
   const CLIP_MARGIN_MM = 2000;                   // extra space around the element (mm)
   const MAX_INFO_ELEMENTS = 3;
+  const TRANSPARENT_COLOR = { r: 190, g: 195, b: 200 };  // colour used for the model when transparency < 100%
   // -----------------------------------------------------------------------
 
   const $ = id => document.getElementById(id);
@@ -84,8 +94,19 @@
   const WANTED_NAME = normName(UDA_NAME);
   const INFO_KEYS = INFO_ROWS.map(r => normName(r.uda));
   const CHUNK = 250;
-  const buttons = ["sel", "go", "reset", "clip", "unclip", "refresh"];
+  const buttons = ["sel", "go", "reset", "clip", "refresh", "alpha"];
   const setBusy = b => buttons.forEach(id => $(id).disabled = b);
+
+  let clipActive = false;
+
+  function setMode(mode) {          // mode: "select" | "isolate" | null  -> highlights the used button
+    $("sel").classList.toggle("active", mode === "select");
+    $("go").classList.toggle("active", mode === "isolate");
+  }
+  function setClipUi(on) {
+    clipActive = on;
+    $("clip").classList.toggle("active", on);
+  }
 
   let API;
   try {
@@ -147,6 +168,7 @@
       await API.viewer.setSelection(selector, "set");
       await API.viewer.setCamera(selector, { animationTime: 500 });
       const count = entities.reduce((n, e) => n + e.entityIds.length, 0);
+      setMode(mode);
       say(count + " element" + (count > 1 ? "s" : "") + (mode === "isolate" ? " isolated." : " selected."));
       await refreshInfo();
     } catch (e) {
@@ -162,6 +184,7 @@
       await API.viewer.setObjectState(undefined, { visible: true });
       await API.viewer.setSelection({ modelObjectIds: [] }, "set");
       await API.viewer.setCamera("reset", { animationTime: 500 });
+      setMode(null);
       say("All objects visible again.");
       await refreshInfo();
     } catch (e) { say("Error: " + (e && e.message ? e.message : e), true); }
@@ -233,34 +256,45 @@
     } catch (e) { console.error(e); }
   }
 
-  // Clip box around the current selection
-  async function clipBox() {
+  // Clip box: one button toggles on/off
+  async function clipOn() {
+    const sel = await currentSelection();
+    if (!sel.length) { say("Select an element first (Select, or click it in the viewer).", true); return; }
+    let min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+    for (const s of sel) {
+      const bbs = await API.viewer.getObjectBoundingBoxes(s.modelId, s.ids);
+      for (const b of bbs) {
+        const lo = b.boundingBox.min, hi = b.boundingBox.max;
+        min = [Math.min(min[0], lo.x), Math.min(min[1], lo.y), Math.min(min[2], lo.z)];
+        max = [Math.max(max[0], hi.x), Math.max(max[1], hi.y), Math.max(max[2], hi.z)];
+      }
+    }
+    if (!isFinite(min[0])) { say("Could not read the size of the selected element.", true); return; }
+    const k = BOX_UNIT_FACTOR;
+    await API.viewer.removeSectionBox();
+    await API.viewer.addSectionBox({
+      positionX: (min[0] + max[0]) / 2 * k,
+      positionY: (min[1] + max[1]) / 2 * k,
+      positionZ: (min[2] + max[2]) / 2 * k,
+      sizeX: (max[0] - min[0]) * k + 2 * CLIP_MARGIN_MM,
+      sizeY: (max[1] - min[1]) * k + 2 * CLIP_MARGIN_MM,
+      sizeZ: (max[2] - min[2]) * k + 2 * CLIP_MARGIN_MM,
+      rotationX: 0, rotationY: 0, rotationZ: 0, rotationW: 1
+    });
+    setClipUi(true);
+    say("Clip box on.");
+  }
+
+  async function clipOff() {
+    await API.viewer.removeSectionBox();
+    setClipUi(false);
+    say("Clip box off.");
+  }
+
+  async function toggleClip() {
     setBusy(true);
     try {
-      const sel = await currentSelection();
-      if (!sel.length) { say("Select an element first (Select, or click it in the viewer).", true); return; }
-      let min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
-      for (const s of sel) {
-        const bbs = await API.viewer.getObjectBoundingBoxes(s.modelId, s.ids);
-        for (const b of bbs) {
-          const lo = b.boundingBox.min, hi = b.boundingBox.max;
-          min = [Math.min(min[0], lo.x), Math.min(min[1], lo.y), Math.min(min[2], lo.z)];
-          max = [Math.max(max[0], hi.x), Math.max(max[1], hi.y), Math.max(max[2], hi.z)];
-        }
-      }
-      if (!isFinite(min[0])) { say("Could not read the size of the selected element.", true); return; }
-      const k = BOX_UNIT_FACTOR;
-      await API.viewer.removeSectionBox();
-      await API.viewer.addSectionBox({
-        positionX: (min[0] + max[0]) / 2 * k,
-        positionY: (min[1] + max[1]) / 2 * k,
-        positionZ: (min[2] + max[2]) / 2 * k,
-        sizeX: (max[0] - min[0]) * k + 2 * CLIP_MARGIN_MM,
-        sizeY: (max[1] - min[1]) * k + 2 * CLIP_MARGIN_MM,
-        sizeZ: (max[2] - min[2]) * k + 2 * CLIP_MARGIN_MM,
-        rotationX: 0, rotationY: 0, rotationZ: 0, rotationW: 1
-      });
-      say("Clip box placed around the selection.");
+      if (clipActive) await clipOff(); else await clipOn();
     } catch (e) {
       console.error(e);
       say("Error: " + (e && e.message ? e.message : e), true);
@@ -269,18 +303,37 @@
     }
   }
 
-  async function unclip() {
-    try { await API.viewer.removeSectionBox(); say("Clip box removed."); }
-    catch (e) { say("Error: " + (e && e.message ? e.message : e), true); }
+  // Transparency slider: 100 = opaque (original colours), 0 = fully transparent
+  let alphaTimer = null;
+  async function applyAlpha() {
+    const pct = Number($("alpha").value);
+    try {
+      if (pct >= 100) {
+        await API.viewer.setObjectState(undefined, { color: "reset" });
+      } else {
+        await API.viewer.setObjectState(undefined, {
+          color: { r: TRANSPARENT_COLOR.r, g: TRANSPARENT_COLOR.g, b: TRANSPARENT_COLOR.b, a: Math.round(pct / 100 * 255) }
+        });
+      }
+      say("Transparency set to " + pct + "% opacity.");
+    } catch (e) {
+      console.error(e);
+      say("Error: " + (e && e.message ? e.message : e), true);
+    }
   }
+
+  $("alpha").addEventListener("input", () => {
+    $("alphaVal").textContent = $("alpha").value + "%";
+    clearTimeout(alphaTimer);
+    alphaTimer = setTimeout(applyAlpha, 150);
+  });
 
   $("sel").addEventListener("click", () => search("select"));
   $("go").addEventListener("click", () => search("isolate"));
   $("reset").addEventListener("click", showAll);
-  $("clip").addEventListener("click", clipBox);
-  $("unclip").addEventListener("click", unclip);
+  $("clip").addEventListener("click", toggleClip);
   $("refresh").addEventListener("click", refreshInfo);
-  $("val").addEventListener("keydown", e => { if (e.key === "Enter") search("isolate"); });
+  $("val").addEventListener("keydown", e => { if (e.key === "Enter") search("select"); });
 })();
 </script>
 </body>
