@@ -15,7 +15,7 @@
   h1 { font-size:15px; margin:0 0 10px; }
   h2 { font-size:12px; margin:16px 0 6px; color:var(--muted); font-weight:600; text-transform:uppercase; letter-spacing:.04em; }
   label { display:block; font-size:12px; color:var(--muted); margin:10px 0 4px; }
-  input[type="text"], input#val { width:100%; padding:8px 10px; border:1px solid var(--line); border-radius:6px; background:transparent; color:var(--fg); font:inherit; }
+  input#val { width:100%; padding:8px 10px; border:1px solid var(--line); border-radius:6px; background:transparent; color:var(--fg); font:inherit; }
   .row { display:flex; gap:8px; margin-top:10px; }
   button { flex:1; padding:8px 10px; border-radius:6px; border:1px solid var(--line); background:transparent; color:var(--fg); font:inherit; cursor:pointer; }
   button.active { background:var(--accent); border-color:var(--accent); color:var(--accent-fg); }
@@ -83,7 +83,7 @@
   const BOX_UNIT_FACTOR = 1000;                  // bounding boxes assumed in metres -> section box in mm. Set to 1 if the clip box is 1000x too big/small
   const CLIP_MARGIN_MM = 2000;                   // extra space around the element (mm)
   const MAX_INFO_ELEMENTS = 3;
-  const TRANSPARENT_COLOR = { r: 190, g: 195, b: 200 };  // colour used for the model when transparency < 100%
+  const OPACITY_MAX = 1;                         // opacity scale of the viewer: 1 = range 0-1. Set to 100 if the viewer expects 0-100 (or 255 for 0-255)
   // -----------------------------------------------------------------------
 
   const $ = id => document.getElementById(id);
@@ -303,19 +303,13 @@
     }
   }
 
-  // Transparency slider: 100 = opaque (original colours), 0 = fully transparent
+  // Transparency slider: 100% = opaque, 0% = fully transparent. Only opacity is changed, so the original colours are kept.
   let alphaTimer = null;
   async function applyAlpha() {
     const pct = Number($("alpha").value);
     try {
-      if (pct >= 100) {
-        await API.viewer.setObjectState(undefined, { color: "reset" });
-      } else {
-        await API.viewer.setObjectState(undefined, {
-          color: { r: TRANSPARENT_COLOR.r, g: TRANSPARENT_COLOR.g, b: TRANSPARENT_COLOR.b, a: Math.round(pct / 100 * 255) }
-        });
-      }
-      say("Transparency set to " + pct + "% opacity.");
+      await API.viewer.setObjectState(undefined, { opacity: pct / 100 * OPACITY_MAX });
+      say("Model opacity set to " + pct + "%.");
     } catch (e) {
       console.error(e);
       say("Error: " + (e && e.message ? e.message : e), true);
