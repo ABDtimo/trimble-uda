@@ -34,7 +34,6 @@
   #info td { border:1px solid var(--line); padding:3px 6px; vertical-align:top; }
   #info td:nth-child(2) { min-width:70px; word-break:break-word; }
   #info pre { margin:0 0 10px; padding:6px 8px; border:1px dashed var(--line); border-radius:6px; font-size:11px; white-space:pre-wrap; word-break:break-word; color:var(--muted); }
-  #build { margin-top:18px; font-size:11px; color:var(--muted); }
 </style>
 </head>
 <body>
@@ -62,12 +61,10 @@
 
 <h2>Selected element <button id="refresh" disabled style="flex:none;padding:2px 8px;margin-left:6px">↻</button></h2>
 <div id="info"><span class="none">Nothing selected.</span></div>
-<div id="build"></div>
 
 <script>
 (async function () {
   // ---- Settings you can change ------------------------------------------
-  const BUILD = "2026-12-03 b";                   // shown at the bottom, to check which version is loaded
   const DEBUG = false;                            // true = info panel also lists the name that was read per element and whether it was hidden
   const UDA_NAME = "02a. Number";                 // the UDA that is searched
   const INFO_ROWS = [                            // info panel: UDA name | label shown | num = round to 2 decimals
@@ -95,12 +92,12 @@
   const EXCLUDE_NAMES = [
     "PREDAL", "RANDPLAAT", "OPGIETBUIS", "STBX", "STABOX", "STREKMETAAL", "PVC-BUISJE", "VEMO",
     "BUISDOORVOER", "ISOLATIE", "ANKERHULS", "FIXATIEHULS", "LOOPBOX", "LOOP", "HIJS", "ZWIJNESTAART",
-    "GOLFANKER", "SCHOCK", "PLAT", "KOGELKOP", "GEVELPLAATANKER", "DRUKBOUT", "COUPLER", "ANKER", "HALFEN-HTA"
+    "GOLFANKER", "SCHOCK", "PLAT", "KOGELKOP", "GEVELPLAATANKER", "DRUKBOUT", "COUPLER", "ANKER", "HALFEN-HTA",
+    "STORTZIJDE"
   ];
   // -----------------------------------------------------------------------
 
   const $ = id => document.getElementById(id);
-  $("build").textContent = "build " + BUILD;
   const statusEl = $("status");
   const say = (t, err) => { statusEl.textContent = t; statusEl.className = err ? "err" : ""; };
   const normVal = v => String(v == null ? "" : v).trim().toLowerCase();
