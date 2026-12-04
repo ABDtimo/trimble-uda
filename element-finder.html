@@ -26,6 +26,11 @@
   button:disabled, select:disabled { opacity:.5; cursor:default; }
   #status { margin-top:12px; font-size:13px; min-height:20px; }
   #status.err { color:#d92d20; }
+  #drawings { font-size:12px; }
+  #drawings:empty { display:none; }
+  #drawings .none { color:var(--muted); margin:6px 0 4px; }
+  #drawings button, #drawings a { display:block; width:100%; text-align:left; margin-top:4px; padding:4px 8px; font-size:12px; }
+  #drawings a { color:var(--accent); border:1px solid var(--line); border-radius:6px; text-decoration:none; }
   #info { font-size:13px; }
   #info .el { margin-bottom:8px; }
   #info .k { color:var(--muted); }
@@ -55,9 +60,11 @@
 </div>
 <div class="row">
   <button id="clip" disabled>Clip box</button>
+  <button id="pdf" disabled title="Open the production drawing (PDF) of the selected element">Drawing (PDF)</button>
 </div>
 
 <div id="status">Connecting to Trimble Connect…</div>
+<div id="drawings"></div>
 
 <h2>Selected element <button id="refresh" disabled style="flex:none;padding:2px 8px;margin-left:6px">↻</button></h2>
 <div id="info"><span class="none">Nothing selected.</span></div>
@@ -95,25 +102,32 @@
     "GOLFANKER", "SCHOCK", "PLAT", "KOGELKOP", "GEVELPLAATANKER", "DRUKBOUT", "COUPLER", "ANKER", "HALFEN-HTA",
     "STORTZIJDE"
   ];
+
+  // Drawing (PDF) button: folder in Trimble Connect (Data) where the production drawings are stored.
+  // A file matches when its name contains the element number as a separate part, e.g. number W4.12 -> "PULSE_W4.12.pdf"
+  const DRAWING_FOLDER_PATH = ["04. PREFAB&LEVERANCIERS", "01. DEBLAERE - Stuktekeningen"];
+  const DRAWING_SUBFOLDERS = true;               // also search folders inside that folder (max 3 levels deep)
+  const TC_API_BASE = "";                        // empty = automatic from the project region. Europe = "https://app21.connect.trimble.com/tc/api/2.0"
   // -----------------------------------------------------------------------
 
   const $ = id => document.getElementById(id);
   const statusEl = $("status");
   const say = (t, err) => { statusEl.textContent = t; statusEl.className = err ? "err" : ""; };
+  const errText = e => (e && e.message ? e.message : String(e));
   const normVal = v => String(v == null ? "" : v).trim().toLowerCase();
   const normName = v => String(v == null ? "" : v).toLowerCase().replace(/[^a-z0-9]/g, "");
   const squash = v => String(v == null ? "" : v).toLowerCase().replace(/[\s\-_]+/g, "");   // ignores spaces, hyphens, underscores
   const WANTED_NAME = normName(UDA_NAME);
   const INFO_KEYS = INFO_ROWS.map(r => normName(r.uda));
   const EXCLUDE_KEY = normName(EXCLUDE_UDA);
-  const READ_KEYS = new Set([...INFO_KEYS, EXCLUDE_KEY]);
+  const READ_KEYS = new Set([...INFO_KEYS, EXCLUDE_KEY, WANTED_NAME]);
   const EXCLUDE_SQUASHED = EXCLUDE_NAMES.map(squash).filter(Boolean);
   const isExcluded = name => {
     const n = squash(name);
     return n !== "" && EXCLUDE_SQUASHED.some(w => n.includes(w));
   };
   const CHUNK = 250;
-  const buttons = ["sel", "go", "reset", "clip", "refresh", "match"];
+  const buttons = ["sel", "go", "reset", "clip", "pdf", "refresh", "match"];
   const setBusy = b => buttons.forEach(id => $(id).disabled = b);
 
   let clipActive = false;
@@ -127,10 +141,20 @@
     $("clip").classList.toggle("active", on);
   }
 
+  // Access token for the Trimble Connect file API (asked once; Trimble Connect shows a permission prompt the first time)
+  let accessToken = null;
+  const tokenWaiters = [];
+  function setToken(t) {
+    if (!t || typeof t !== "string" || t === "pending" || t === "denied") return;
+    accessToken = t;
+    tokenWaiters.splice(0).forEach(f => f(t));
+  }
+
   let API;
   try {
-    API = await TrimbleConnectWorkspace.connect(window.parent, (event) => {
-      if (event && /selectionchanged/i.test(String(event))) refreshInfo();
+    API = await TrimbleConnectWorkspace.connect(window.parent, (event, args) => {
+      if (event === "extension.accessToken") { setToken(args && args.data); return; }
+      if (event && /selectionchanged/i.test(String(event))) { $("drawings").replaceChildren(); refreshInfo(); }
     }, 30000);
   } catch (e) {
     say("Could not connect. Open this from inside the Trimble Connect 3D viewer.", true);
@@ -197,7 +221,7 @@
       await refreshInfo();
     } catch (e) {
       console.error(e);
-      say("Error: " + (e && e.message ? e.message : e), true);
+      say("Error: " + errText(e), true);
     } finally {
       setBusy(false);
     }
@@ -213,9 +237,10 @@
       await API.viewer.setSelection({ modelObjectIds: [] }, "set");
       await API.viewer.setCamera("reset", { animationTime: 500 });
       setMode(null);
+      $("drawings").replaceChildren();
       say("All objects visible again.");
       await refreshInfo();
-    } catch (e) { say("Error: " + (e && e.message ? e.message : e), true); }
+    } catch (e) { say("Error: " + errText(e), true); }
   }
 
   // Current selection as [{modelId, ids}]
@@ -224,6 +249,27 @@
     return (s || [])
       .map(x => ({ modelId: x.modelId, ids: x.objectRuntimeIds || x.entityIds || [] }))
       .filter(x => x.ids.length);
+  }
+
+  // Properties of the selected elements: [{ values: {normalisedName: value}, hide: bool }]
+  async function readSelected(sel) {
+    const out = [];
+    for (const s of sel) {
+      for (let i = 0; i < s.ids.length; i += CHUNK) {
+        const props = await API.viewer.getObjectProperties(s.modelId, s.ids.slice(i, i + CHUNK));
+        for (const obj of props) {
+          const values = {};
+          for (const set of (obj.properties || [])) {
+            for (const p of (set.properties || [])) {
+              const key = normName(p.name);
+              if (READ_KEYS.has(key) && !(key in values)) values[key] = p.value;
+            }
+          }
+          out.push({ values, hide: isExcluded(values[EXCLUDE_KEY]) });
+        }
+      }
+    }
+    return out;
   }
 
   // Info panel: table with Name | Value for the selected element(s)
@@ -247,34 +293,17 @@
       if (!total) { box.innerHTML = '<span class="none">Nothing selected.</span>'; return; }
 
       // Read the properties of all selected elements, drop the excluded names
-      const items = [];
-      const dbg = [];
-      let excluded = 0;
-      for (const s of sel) {
-        for (let i = 0; i < s.ids.length; i += CHUNK) {
-          const props = await API.viewer.getObjectProperties(s.modelId, s.ids.slice(i, i + CHUNK));
-          for (const obj of props) {
-            const values = {};
-            for (const set of (obj.properties || [])) {
-              for (const p of (set.properties || [])) {
-                const key = normName(p.name);
-                if (READ_KEYS.has(key) && !(key in values)) values[key] = p.value;
-              }
-            }
-            const hide = isExcluded(values[EXCLUDE_KEY]);
-            if (DEBUG && dbg.length < 15) {
-              const raw = values[EXCLUDE_KEY];
-              dbg.push((hide ? "[hidden] " : "[shown]  ") + (raw === undefined ? "(no “" + EXCLUDE_UDA + "” property found)" : JSON.stringify(raw)));
-            }
-            if (hide) { excluded++; continue; }
-            items.push(values);
-          }
-        }
-      }
+      const all = await readSelected(sel);
       if (seq !== infoSeq) return;     // a newer refresh has started; drop this result
+      const items = all.filter(x => !x.hide).map(x => x.values);
+      const excluded = all.length - items.length;
 
       const frag = document.createDocumentFragment();
       if (DEBUG) {
+        const dbg = all.slice(0, 15).map(x => {
+          const raw = x.values[EXCLUDE_KEY];
+          return (x.hide ? "[hidden] " : "[shown]  ") + (raw === undefined ? "(no “" + EXCLUDE_UDA + "” property found)" : JSON.stringify(raw));
+        });
         const pre = document.createElement("pre");
         pre.textContent = "DEBUG – " + total + " selected, " + excluded + " hidden by name filter\n" + dbg.join("\n");
         frag.appendChild(pre);
@@ -354,16 +383,172 @@
       if (clipActive) await clipOff(); else await clipOn();
     } catch (e) {
       console.error(e);
-      say("Error: " + (e && e.message ? e.message : e), true);
+      say("Error: " + errText(e), true);
     } finally {
       setBusy(false);
     }
   }
 
+  // ---- Drawing (PDF) ------------------------------------------------------
+  const REGION_HOSTS = { northamerica: "app", europe: "app21", asia: "app31", australia: "app32" };
+  let apiBase = null, projectId = null, drawingFiles = null;
+
+  async function getToken(force) {
+    if (accessToken && !force) return accessToken;
+    accessToken = null;
+    const waiting = new Promise((res, rej) => {
+      tokenWaiters.push(res);
+      setTimeout(() => rej(new Error("No access to the Trimble Connect files (permission not given).")), 60000);
+    });
+    waiting.catch(() => {});
+    const r = await API.extension.requestPermission("accesstoken");
+    if (r === "denied") throw new Error("Access to the Trimble Connect files was denied.");
+    setToken(r);
+    return accessToken || await waiting;
+  }
+
+  async function tcInit() {
+    if (apiBase) return;
+    const proj = await API.project.getProject();
+    projectId = proj.id;
+    apiBase = TC_API_BASE
+      ? TC_API_BASE.replace(/\/+$/, "")
+      : "https://" + (REGION_HOSTS[normName(proj.location)] || "app21") + ".connect.trimble.com/tc/api/2.0";
+  }
+
+  async function tc(path) {        // GET on the Trimble Connect REST API, retries once with a fresh token
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const token = await getToken(attempt > 0);
+      const r = await fetch(apiBase + path, { headers: { Authorization: "Bearer " + token } });
+      if (r.status === 401 && attempt === 0) continue;
+      if (!r.ok) throw new Error("Trimble Connect answered " + r.status + " (" + path.split("?")[0] + ").");
+      return r.json();
+    }
+  }
+
+  async function loadDrawingFiles() {
+    await tcInit();
+    const proj = await tc("/projects/" + encodeURIComponent(projectId));
+    let folderId = proj.rootId;
+    for (const name of DRAWING_FOLDER_PATH) {
+      const items = await tc("/folders/" + encodeURIComponent(folderId) + "/items");
+      const f = (items || []).find(i => i.type === "FOLDER" && normName(i.name) === normName(name));
+      if (!f) throw new Error("Folder “" + name + "” not found in Trimble Connect.");
+      folderId = f.id;
+    }
+    const files = [];
+    async function walk(id, depth) {
+      const items = await tc("/folders/" + encodeURIComponent(id) + "/items");
+      for (const i of (items || [])) {
+        if (i.type === "FILE" && /\.pdf$/i.test(i.name)) files.push(i);
+        else if (i.type === "FOLDER" && DRAWING_SUBFOLDERS && depth < 3) await walk(i.id, depth + 1);
+      }
+    }
+    await walk(folderId, 0);
+    return files;
+  }
+
+  // "W4.12" matches "PULSE_W4.12.pdf", "W4.12 rev B.pdf"; not "PULSE_W4.120.pdf" or "PULSE_W4.12.1.pdf"
+  const escRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  function drawingMatches(files, number) {
+    const re = new RegExp("(^|[^a-z0-9])" + escRe(number) + "($|[\\s_\\-(])", "i");
+    return files
+      .filter(f => re.test(String(f.name).replace(/\.pdf$/i, "").trim()))
+      .sort((a, b) => String(b.modifiedOn || "").localeCompare(String(a.modifiedOn || "")));   // newest first
+  }
+
+  async function selectedNumbers() {
+    const all = await readSelected(await currentSelection());
+    const nums = [];
+    for (const x of all) {
+      if (x.hide) continue;
+      const n = String(x.values[WANTED_NAME] == null ? "" : x.values[WANTED_NAME]).trim();
+      if (n && !nums.includes(n)) nums.push(n);
+    }
+    return nums;
+  }
+
+  function preOpenWindow() {       // opened directly on the click, otherwise the browser blocks the pop-up
+    try {
+      const w = window.open("", "_blank");
+      if (w) w.document.write("<title>Drawing</title><p style='font:14px system-ui;padding:20px'>Loading drawing…</p>");
+      return w;
+    } catch (e) { return null; }
+  }
+  const closeWindow = w => { try { if (w && !w.closed) w.close(); } catch (e) {} };
+
+  async function openFile(file, win) {
+    const q = file.versionId ? "?versionId=" + encodeURIComponent(file.versionId) : "";
+    const d = await tc("/files/fs/" + encodeURIComponent(file.id) + "/downloadurl" + q);
+    const url = d && (d.url || d.downloadUrl);
+    if (!url) throw new Error("No download link received for " + file.name + ".");
+    if (win && !win.closed) { win.location.href = url; return true; }
+    if (window.open(url, "_blank")) return true;
+    const a = document.createElement("a");          // pop-up blocked: show a link to click
+    a.href = url; a.target = "_blank"; a.rel = "noopener";
+    a.textContent = "Open " + file.name;
+    $("drawings").replaceChildren(a);
+    return false;
+  }
+
+  function listDrawings(files, number) {
+    const box = $("drawings");
+    const h = document.createElement("div");
+    h.className = "none";
+    h.textContent = files.length + " drawings found for " + number + " (newest opened):";
+    const list = [h];
+    for (const f of files) {
+      const b = document.createElement("button");
+      b.textContent = f.name + (f.modifiedOn ? "  ·  " + String(f.modifiedOn).slice(0, 10) : "");
+      b.addEventListener("click", async () => {
+        const win = preOpenWindow();
+        try { await openFile(f, win); say("Opened " + f.name + "."); }
+        catch (e) { closeWindow(win); console.error(e); say("Error: " + errText(e), true); }
+      });
+      list.push(b);
+    }
+    box.replaceChildren(...list);
+  }
+
+  async function openDrawing() {
+    const win = preOpenWindow();
+    $("drawings").replaceChildren();
+    setBusy(true);
+    try {
+      const numbers = await selectedNumbers();
+      if (!numbers.length) { closeWindow(win); say("Select an element first (Select, or click it in the viewer).", true); return; }
+      const number = numbers[0];
+      say("Looking for the drawing of " + number + "…");
+      if (!drawingFiles) drawingFiles = await loadDrawingFiles();
+      let hits = drawingMatches(drawingFiles, number);
+      if (!hits.length) {                             // maybe uploaded after the last look: read the folder again
+        drawingFiles = await loadDrawingFiles();
+        hits = drawingMatches(drawingFiles, number);
+      }
+      if (!hits.length) {
+        closeWindow(win);
+        say("No drawing found for " + number + " in “" + DRAWING_FOLDER_PATH.join(" > ") + "”.", true);
+        return;
+      }
+      const opened = await openFile(hits[0], win);
+      const extra = numbers.length > 1 ? " (" + numbers.length + " numbers selected, first one used)" : "";
+      say((opened ? "Opened " : "Click the link to open ") + hits[0].name + "." + extra);
+      if (opened && hits.length > 1) listDrawings(hits, number);
+    } catch (e) {
+      closeWindow(win);
+      console.error(e);
+      say("Error: " + errText(e), true);
+    } finally {
+      setBusy(false);
+    }
+  }
+  // -----------------------------------------------------------------------
+
   $("sel").addEventListener("click", () => search("select"));
   $("go").addEventListener("click", () => search("isolate"));
   $("reset").addEventListener("click", showAll);
   $("clip").addEventListener("click", toggleClip);
+  $("pdf").addEventListener("click", openDrawing);
   $("refresh").addEventListener("click", refreshInfo);
   $("val").addEventListener("keydown", e => { if (e.key === "Enter") search("select"); });
 })();
