@@ -482,10 +482,27 @@
     const d = await tc("/files/fs/" + encodeURIComponent(file.id) + "/downloadurl" + q);
     const url = d && (d.url || d.downloadUrl);
     if (!url) throw new Error("No download link received for " + file.name + ".");
-    if (win && !win.closed) { win.location.href = url; return true; }
-    if (window.open(url, "_blank")) return true;
+    // Fetch the PDF ourselves and show it as application/pdf, so the browser opens it in its PDF viewer instead of downloading it
+    let target = url, inline = false;
+    try {
+      const r = await fetch(url);
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      const blob = new Blob([await r.arrayBuffer()], { type: "application/pdf" });
+      target = URL.createObjectURL(blob);
+      inline = true;
+      setTimeout(() => URL.revokeObjectURL(target), 10 * 60 * 1000);
+    } catch (e) {
+      console.warn("Could not fetch the PDF to show it in the browser, falling back to the download link.", e);
+    }
+    if (win && !win.closed) {
+      try { win.document.title = file.name; } catch (e) {}
+      win.location.href = target;
+      return true;
+    }
+    if (window.open(target, "_blank")) return true;
     const a = document.createElement("a");          // pop-up blocked: show a link to click
-    a.href = url; a.target = "_blank"; a.rel = "noopener";
+    a.href = target; a.target = "_blank"; a.rel = "noopener";
+    if (!inline) a.download = file.name;
     a.textContent = "Open " + file.name;
     $("drawings").replaceChildren(a);
     return false;
