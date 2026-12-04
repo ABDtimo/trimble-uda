@@ -2,6 +2,6 @@
   "url": "https://abdtimo.github.io/trimble-uda/element-finder.html",
   "title": "Element zoeken op nummer",
   "icon": "https://abdtimo.github.io/trimble-uda/element-finder-icon.png",
-  "description": "Zoek een element op nummer (UDA 02a. Number), selecteer het, isoleer het en maak een clipbox.",
+  "description": "Zoek een element op nummer (UDA 02a. Number), selecteer het, isoleer het, maak een clipbox en open de stuktekening (PDF).",
   "extensionType": ["3dviewer"]
 }
