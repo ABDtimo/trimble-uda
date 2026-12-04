@@ -107,6 +107,8 @@
   // A file matches when its name contains the element number as a separate part, e.g. number W4.12 -> "PULSE_W4.12.pdf"
   const DRAWING_FOLDER_PATH = ["04. PREFAB&LEVERANCIERS", "01. DEBLAERE - Stuktekeningen"];
   const DRAWING_SUBFOLDERS = true;               // also search folders inside that folder (max 3 levels deep)
+  const OPEN_DRAWING_IN = "tc";                  // "tc" = Trimble Connect 2D viewer (new tab) | "browser" = PDF viewer of the browser
+  const TC_WEB_URL = "https://web.connect.trimble.com";
   const TC_API_BASE = "";                        // empty = automatic from the project region. Europe = "https://app21.connect.trimble.com/tc/api/2.0"
   // -----------------------------------------------------------------------
 
@@ -477,7 +479,28 @@
   }
   const closeWindow = w => { try { if (w && !w.closed) w.close(); } catch (e) {} };
 
+  function openUrl(url, label, win, download) {
+    if (win && !win.closed) {
+      try { win.document.title = label; } catch (e) {}
+      win.location.href = url;
+      return true;
+    }
+    if (window.open(url, "_blank")) return true;
+    const a = document.createElement("a");          // pop-up blocked: show a link to click
+    a.href = url; a.target = "_blank"; a.rel = "noopener";
+    if (download) a.download = label;
+    a.textContent = "Open " + label;
+    $("drawings").replaceChildren(a);
+    return false;
+  }
+
   async function openFile(file, win) {
+    if (OPEN_DRAWING_IN === "tc") {                 // Trimble Connect 2D viewer
+      const v = encodeURIComponent(file.versionId || file.id);
+      const url = TC_WEB_URL.replace(/\/+$/, "") + "/projects/" + encodeURIComponent(projectId) +
+        "/viewer/2D?id=" + encodeURIComponent(file.id) + "&version=" + v + "&type=revisions&etag=" + v;
+      return openUrl(url, file.name, win, false);
+    }
     const q = file.versionId ? "?versionId=" + encodeURIComponent(file.versionId) : "";
     const d = await tc("/files/fs/" + encodeURIComponent(file.id) + "/downloadurl" + q);
     const url = d && (d.url || d.downloadUrl);
@@ -494,18 +517,7 @@
     } catch (e) {
       console.warn("Could not fetch the PDF to show it in the browser, falling back to the download link.", e);
     }
-    if (win && !win.closed) {
-      try { win.document.title = file.name; } catch (e) {}
-      win.location.href = target;
-      return true;
-    }
-    if (window.open(target, "_blank")) return true;
-    const a = document.createElement("a");          // pop-up blocked: show a link to click
-    a.href = target; a.target = "_blank"; a.rel = "noopener";
-    if (!inline) a.download = file.name;
-    a.textContent = "Open " + file.name;
-    $("drawings").replaceChildren(a);
-    return false;
+    return openUrl(target, file.name, win, !inline);
   }
 
   function listDrawings(files, number) {
